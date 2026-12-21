@@ -6,3 +6,6 @@ test
 .env
 Dockerfile
 .dockerignore
+scripts
+eslint.config.mjs
+vitest.config.ts

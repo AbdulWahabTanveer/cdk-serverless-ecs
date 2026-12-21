@@ -1,0 +1,37 @@
+{
+  "name": "cdk-serverless-ecs-infra",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AWS CDK (TypeScript): the links service on API Gateway + Lambda and on ECS Fargate, from one app",
+  "bin": {
+    "links": "bin/app.ts"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "jest",
+    "synth": "npm run synth:dev && npm run synth:prod",
+    "synth:dev": "cdk synth -q -c stage=dev -o cdk.out/dev",
+    "synth:prod": "cdk synth -q -c stage=prod -o cdk.out/prod",
+    "cdk": "cdk"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.279.0",
+    "cdk-nag": "^3.1.0",
+    "constructs": "^10.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.19.5",
+    "aws-cdk": "^2.1151.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}
