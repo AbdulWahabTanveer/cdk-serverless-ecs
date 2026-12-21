@@ -1,0 +1,12 @@
+{
+  "table": {
+    "partitionKey": "pk",
+    "sortKey": "sk",
+    "ttlAttribute": "ttl",
+    "byDayIndex": { "name": "byDay", "partitionKey": "gsi1pk", "sortKey": "clicks" }
+  },
+  "idempotencyTable": {
+    "partitionKey": "id",
+    "ttlAttribute": "expiration"
+  }
+}

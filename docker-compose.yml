@@ -1,0 +1,40 @@
+# The container front door on a laptop: the same image Fargate runs, DynamoDB Local instead of
+# DynamoDB, ElasticMQ instead of SQS. No AWS account or credentials involved.
+#   make local-up         start it and create the tables
+#   make local-test       start it, run the integration test, stop it
+# Host ports are only bound to 127.0.0.1 and can be moved with DDB_PORT, SQS_PORT and API_PORT.
+name: cdk-serverless-ecs
+
+services:
+  dynamodb:
+    image: amazon/dynamodb-local:3.3.2
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
+    ports: ["127.0.0.1:${DDB_PORT:-18000}:8000"]
+
+  sqs:
+    image: softwaremill/elasticmq-native:1.7.1
+    volumes: ["./local/elasticmq.conf:/opt/elasticmq.conf:ro"]
+    ports: ["127.0.0.1:${SQS_PORT:-19324}:9324"]
+
+  api:
+    build: { context: ./app }
+    read_only: true          # as in the task definition
+    user: "1000:1000"
+    environment:
+      TABLE_NAME: links-local
+      IDEMPOTENCY_TABLE_NAME: links-local-idempotency
+      CLICK_QUEUE_URL: http://sqs:9324/000000000000/links-local-clicks
+      IP_HASH_SALT: local-only-salt
+      AUTH_DISABLED: "true"  # local only; the task definition always sets JWT_ISSUER, JWT_AUDIENCE and JWKS_URL
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: local          # DynamoDB Local and ElasticMQ accept any credentials
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
+      AWS_ENDPOINT_URL_SQS: http://sqs:9324
+    ports: ["127.0.0.1:${API_PORT:-18080}:8080"]
+    depends_on: [dynamodb, sqs]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
