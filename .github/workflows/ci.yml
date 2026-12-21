@@ -1,0 +1,127 @@
+name: ci
+
+# Every pull request and push to main: lint, typecheck and unit tests for the service; the container
+# image built for ARM64 and scanned; the container run against DynamoDB Local and ElasticMQ; CDK
+# assertions, cdk-nag and synth of both stages with no AWS credentials; cfn-lint on the synthesized
+# templates; and the SAM template validated. Nothing here can reach an AWS account.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CFN_LINT_VERSION: 1.64.0
+  SAM_CLI_VERSION: 1.175.0
+
+jobs:
+  app:
+    name: Service (lint, typecheck, unit tests)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+
+  integration:
+    name: Container against DynamoDB Local and ElasticMQ
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci
+        working-directory: app
+      - name: Start the local stack (the same compose file as `make local-up`)
+        run: docker compose up -d --build --wait
+      - run: npm run test:integration
+        working-directory: app
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v
+
+  image:
+    name: ARM64 image build and scan
+    # The task definition runs on Graviton; build on an ARM runner instead of emulating with QEMU.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: docker buildx build --load -t links-api:ci app
+      - name: Scan for fixable HIGH and CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: links-api:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  cdk:
+    name: AWS CDK (lint, tests, cdk-nag, synth, cfn-lint)
+    runs-on: ubuntu-latest
+    env:
+      # No credentials exist in this job. The fake default account only satisfies the CLI; every
+      # stack's account comes from infra/lib/config.ts, and lookups from infra/cdk.context.json.
+      CDK_DEFAULT_ACCOUNT: "123456789012"
+      CDK_DEFAULT_REGION: us-east-1
+    defaults: { run: { working-directory: infra } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            infra/package-lock.json
+            app/package-lock.json
+      - name: Install (the app's dependencies are what esbuild bundles into the functions)
+        run: npm ci && npm ci --prefix ../app
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      - name: Synth dev and prod (bundles with esbuild; cdk-nag fails the synth on any unacknowledged finding)
+        run: npm run synth
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: cfn-lint the synthesized templates
+        run: |
+          pip install "cfn-lint==${CFN_LINT_VERSION}"
+          # Templates go first: --ignore-checks takes several values and would swallow the paths.
+          cfn-lint cdk.out/*/*.template.json --non-zero-exit-code error --ignore-checks W3005
+      - name: Upload the cloud assembly (templates, assets, cdk-nag validation report)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cdk.out
+          path: infra/cdk.out
+          retention-days: 14
+          if-no-files-found: error
+
+  sam:
+    name: AWS SAM template (sam validate --lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - run: pip install "aws-sam-cli==${SAM_CLI_VERSION}"
+      - run: sam validate --lint --region us-east-1 -t sam/template.yaml
+        env: { SAM_CLI_TELEMETRY: "0" }

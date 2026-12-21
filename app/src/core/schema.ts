@@ -1,5 +1,5 @@
-// Single-table layout (docs/adr/0002-single-table-design.md). The key names live in schema.json so the
-// CDK app, the SAM template's tests and the local table setup all read the same values.
+// Single-table layout (docs/adr/0002-single-table-design.md). The key names live in schema.json, which
+// the CDK Data stack, the local table script and infra/test/sam.test.ts also read.
 import schema from './schema.json' with { type: 'json' };
 
 export const TABLE = schema.table;

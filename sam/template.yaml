@@ -1,0 +1,372 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Links service, serverless half, written in AWS SAM for comparison with the CDK app in infra/.
+  Same handlers (app/src/lambda), same table layout, same queue and schedule. It is not deployed by
+  CI; docs/adr/0005-cdk-vs-sam.md explains what differs and why the CDK version is the one we run.
+  Validate: make sam-validate   (sam validate --lint, in Docker, no AWS credentials)
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, prod]
+    Default: dev
+  JwtIssuer:
+    Type: String
+    Default: https://auth.dev.example.com/
+  JwtAudience:
+    Type: CommaDelimitedList
+    Default: links-api
+
+Conditions:
+  IsProd: !Equals [!Ref Stage, prod]
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [arm64]
+    MemorySize: !If [IsProd, 1024, 512]
+    Timeout: 10
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+      ApplicationLogLevel: INFO
+      SystemLogLevel: WARN
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref LinksTable
+        POWERTOOLS_SERVICE_NAME: links
+        POWERTOOLS_METRICS_NAMESPACE: Links
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ---------------------------------------------------------------- data
+  Key:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub links ${Stage} (SAM)
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdmin
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: kms:*
+            Resource: "*"
+          - Sid: CloudWatchAlarmsPublishToEncryptedTopic
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: [kms:Decrypt, kms:GenerateDataKey*]
+            Resource: "*"
+            Condition: { StringEquals: { aws:SourceAccount: !Ref AWS::AccountId } }
+
+  LinksTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub links-${Stage}-sam
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+        - { AttributeName: gsi1pk, AttributeType: S }
+        - { AttributeName: clicks, AttributeType: N }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: byDay
+          KeySchema:
+            - { AttributeName: gsi1pk, KeyType: HASH }
+            - { AttributeName: clicks, KeyType: RANGE }
+          Projection: { ProjectionType: INCLUDE, NonKeyAttributes: [code, uniques] }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !Ref Key }
+
+  IdempotencyTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TableName: !Sub links-${Stage}-sam-idempotency
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: id, AttributeType: S }]
+      KeySchema: [{ AttributeName: id, KeyType: HASH }]
+      TimeToLiveSpecification: { AttributeName: expiration, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !Ref Key }
+
+  ClickDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      KmsMasterKeyId: !Ref Key
+      KmsDataKeyReusePeriodSeconds: 3600
+
+  ClickQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180 # 6 x the consumer timeout
+      MessageRetentionPeriod: 345600
+      KmsMasterKeyId: !Ref Key
+      KmsDataKeyReusePeriodSeconds: 3600
+      RedrivePolicy: { deadLetterTargetArn: !GetAtt ClickDlq.Arn, maxReceiveCount: 5 }
+
+  QueuesTlsOnly:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref ClickQueue, !Ref ClickDlq]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Principal: "*"
+            Action: sqs:*
+            Resource: [!GetAtt ClickQueue.Arn, !GetAtt ClickDlq.Arn]
+            Condition: { Bool: { aws:SecureTransport: "false" } }
+
+  ScheduleDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      KmsMasterKeyId: !Ref Key
+
+  IpSalt:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub links/${Stage}/sam-ip-salt
+      KmsKeyId: !Ref Key
+      GenerateSecretString: { PasswordLength: 48, ExcludePunctuation: true }
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: !Ref Key
+
+  # ---------------------------------------------------------------- API
+  AccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !If [IsProd, 90, 14]
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingRateLimit: !If [IsProd, 500, 50]
+        ThrottlingBurstLimit: !If [IsProd, 1000, 100]
+      AccessLogSettings:
+        DestinationArn: !GetAtt AccessLogs.Arn
+        Format: '{"requestId":"$context.requestId","routeKey":"$context.routeKey","status":"$context.status","latencyMs":"$context.responseLatency","integrationError":"$context.integrationErrorMessage"}'
+      Auth:
+        DefaultAuthorizer: Jwt
+        Authorizers:
+          Jwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Ref JwtIssuer
+              audience: !Ref JwtAudience
+
+  # ---------------------------------------------------------------- functions
+  # SAM policy templates are used where they match what the code does; where the template is broader
+  # (DynamoDBCrudPolicy would also allow Scan, BatchWrite and DeleteItem on every index), the
+  # statement is written out. CDK did the same with lib/grants.ts.
+  CreateLinkFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/create-link.ts], Target: node24, Minify: true, Sourcemap: true, Format: cjs }
+    Properties:
+      CodeUri: ../app
+      Handler: create-link.handler
+      Environment:
+        Variables: { IDEMPOTENCY_TABLE_NAME: !Ref IdempotencyTable }
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt LinksTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !GetAtt IdempotencyTable.Arn
+            - Effect: Allow
+              Action: [kms:Decrypt, kms:Encrypt, "kms:ReEncrypt*", "kms:GenerateDataKey*"]
+              Resource: !GetAtt Key.Arn
+      Events:
+        Create:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /links }
+
+  RedirectFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/redirect.ts], Target: node24, Minify: true, Sourcemap: true, Format: cjs }
+    Properties:
+      CodeUri: ../app
+      Handler: redirect.handler
+      Timeout: 5
+      Environment:
+        Variables:
+          CLICK_QUEUE_URL: !Ref ClickQueue
+          IP_SALT_SECRET_ARN: !Ref IpSalt
+      Policies:
+        - SQSSendMessagePolicy: { QueueName: !GetAtt ClickQueue.QueueName }
+        - AWSSecretsManagerGetSecretValuePolicy: { SecretArn: !Ref IpSalt }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt LinksTable.Arn
+            - Effect: Allow
+              Action: [kms:Decrypt, kms:Encrypt, "kms:ReEncrypt*", "kms:GenerateDataKey*"]
+              Resource: !GetAtt Key.Arn
+      Events:
+        Redirect:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/{code}", Auth: { Authorizer: NONE } }
+
+  GetStatsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/get-stats.ts], Target: node24, Minify: true, Sourcemap: true, Format: cjs }
+    Properties:
+      CodeUri: ../app
+      Handler: get-stats.handler
+      Policies:
+        - Statement:
+            - { Effect: Allow, Action: dynamodb:Query, Resource: !GetAtt LinksTable.Arn }
+            - { Effect: Allow, Action: kms:Decrypt, Resource: !GetAtt Key.Arn }
+      Events:
+        Stats:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/links/{code}/stats" }
+
+  GetReportFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/get-report.ts], Target: node24, Minify: true, Sourcemap: true, Format: cjs }
+    Properties:
+      CodeUri: ../app
+      Handler: get-report.handler
+      Policies:
+        - Statement:
+            - { Effect: Allow, Action: dynamodb:GetItem, Resource: !GetAtt LinksTable.Arn }
+            - { Effect: Allow, Action: kms:Decrypt, Resource: !GetAtt Key.Arn }
+      Events:
+        Report:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/reports/{day}" }
+
+  RecordClicksFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/record-clicks.ts], Target: node24, Minify: true, Sourcemap: true, Format: cjs }
+    Properties:
+      CodeUri: ../app
+      Handler: record-clicks.handler
+      Timeout: 30
+      MemorySize: 256
+      Policies:
+        - Statement:
+            - { Effect: Allow, Action: [dynamodb:PutItem, dynamodb:UpdateItem], Resource: !GetAtt LinksTable.Arn }
+            - { Effect: Allow, Action: [kms:Decrypt, kms:Encrypt, "kms:ReEncrypt*", "kms:GenerateDataKey*"], Resource: !GetAtt Key.Arn }
+      Events:
+        Clicks:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ClickQueue.Arn
+            BatchSize: 50
+            MaximumBatchingWindowInSeconds: 5
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig: { MaximumConcurrency: 5 }
+
+  DailyReportFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/daily-report.ts], Target: node24, Minify: true, Sourcemap: true, Format: cjs }
+    Properties:
+      CodeUri: ../app
+      Handler: daily-report.handler
+      Timeout: 60
+      MemorySize: 256
+      Policies:
+        - Statement:
+            - { Effect: Allow, Action: dynamodb:Query, Resource: !Sub "${LinksTable.Arn}/index/byDay" }
+            - { Effect: Allow, Action: dynamodb:PutItem, Resource: !GetAtt LinksTable.Arn }
+            - { Effect: Allow, Action: [kms:Decrypt, kms:Encrypt, "kms:ReEncrypt*", "kms:GenerateDataKey*"], Resource: !GetAtt Key.Arn }
+      Events:
+        Daily:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(15 0 * * ? *)
+            ScheduleExpressionTimezone: Etc/UTC
+            RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 7200 }
+            DeadLetterConfig: { Arn: !GetAtt ScheduleDlq.Arn }
+
+  # ---------------------------------------------------------------- alarms (a subset; CDK generates the full set in a loop)
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: HTTP API 5xx responses
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions: [{ Name: ApiId, Value: !Ref Api }, { Name: Stage, Value: $default }]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: !If [IsProd, 10, 5]
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ApiLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: HTTP API p99 latency
+      Namespace: AWS/ApiGateway
+      MetricName: Latency
+      Dimensions: [{ Name: ApiId, Value: !Ref Api }, { Name: Stage, Value: $default }]
+      ExtendedStatistic: p99
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: !If [IsProd, 800, 1500]
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ClickDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Click messages are parked in the DLQ
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt ClickDlq.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}

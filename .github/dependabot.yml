@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # TypeScript and @types/node majors move with the toolchain (ts-jest, typescript-eslint, Node LTS), so they are taken by hand.
+  - { package-ecosystem: npm, directory: /app, schedule: { interval: weekly }, groups: { app: { patterns: ["*"] } }, ignore: [{ dependency-name: typescript, update-types: [version-update:semver-major] }, { dependency-name: "@types/node", update-types: [version-update:semver-major] }] }
+  - { package-ecosystem: npm, directory: /infra, schedule: { interval: weekly }, groups: { cdk: { patterns: ["*"] } }, ignore: [{ dependency-name: typescript, update-types: [version-update:semver-major] }, { dependency-name: "@types/node", update-types: [version-update:semver-major] }] }
+  # Node majors are adopted deliberately, together with the Lambda runtime (infra/lib/config.ts).
+  - { package-ecosystem: docker, directory: /app, schedule: { interval: weekly }, ignore: [{ dependency-name: node, update-types: [version-update:semver-major] }] }
+  - { package-ecosystem: docker-compose, directory: /, schedule: { interval: monthly } }
+  - { package-ecosystem: github-actions, directory: /, schedule: { interval: weekly } }

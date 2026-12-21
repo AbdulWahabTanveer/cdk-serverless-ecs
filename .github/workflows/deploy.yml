@@ -1,0 +1,68 @@
+name: deploy
+
+# Manual only. Never runs on pull requests or pushes, never from a fork, never from a branch other
+# than main, and does nothing until the GitHub environment has AWS_DEPLOY_ROLE_ARN set (an output of
+# the Links-<stage>-GitHubDeploy stack). The AWS role trusts only this repository's GitHub
+# environment of the same name, so the environment's protection rules (required reviewers on prod)
+# apply to every deploy. See docs/runbooks/deploy.md.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Stage to deploy
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+permissions: {}
+
+concurrency:
+  group: deploy-${{ inputs.stage }}
+  cancel-in-progress: false # never interrupt a CloudFormation update halfway
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.stage }}
+    if: github.ref == 'refs/heads/main' && github.repository == 'AbdulWahabTanveer/cdk-serverless-ecs'
+    # cdk deploy builds the Fargate image; ARM64 to match the Graviton task definition.
+    runs-on: ubuntu-24.04-arm
+    environment: ${{ inputs.stage }}
+    permissions:
+      id-token: write # to request the OIDC token the AWS role trusts
+      contents: read
+    env:
+      STAGE: ${{ inputs.stage }}
+    defaults: { run: { working-directory: infra } }
+    steps:
+      - name: Stop if this environment has no deploy role configured
+        if: vars.AWS_DEPLOY_ROLE_ARN == ''
+        run: |
+          echo "::error::Set AWS_DEPLOY_ROLE_ARN on the '${STAGE}' environment first (docs/runbooks/deploy.md)."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            infra/package-lock.json
+            app/package-lock.json
+      - run: npm ci && npm ci --prefix ../app
+      - name: Tests before anything touches AWS
+        run: npm test && npm test --prefix ../app
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ inputs.stage }}
+          aws-region: us-east-1
+          role-duration-seconds: 3600
+      - name: Diff against what is deployed (also written to the job summary)
+        run: |
+          stacks=("Links-${STAGE}-Data" "Links-${STAGE}-Workers" "Links-${STAGE}-Serverless" "Links-${STAGE}-Fargate")
+          npx cdk diff -c stage="${STAGE}" "${stacks[@]}" 2>&1 | tee diff.txt
+          { echo '## cdk diff'; echo '```'; cat diff.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Deploy (the GitHubDeploy stack is an administrator's job, not CI's)
+        run: |
+          npx cdk deploy -c stage="${STAGE}" --require-approval never --concurrency 2 \
+            "Links-${STAGE}-Data" "Links-${STAGE}-Workers" "Links-${STAGE}-Serverless" "Links-${STAGE}-Fargate"
