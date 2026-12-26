@@ -1,5 +1,6 @@
 import { CfnElement, Duration, Stack, StackProps, TimeZone } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as targets from 'aws-cdk-lib/aws-scheduler-targets';
@@ -11,51 +12,40 @@ import { ServiceFunction } from './constructs/service-function';
 import { CLICK_CONSUMER_TIMEOUT, DataStack } from './data-stack';
 import { acceptKmsWriteActions, grantTable } from './grants';
 import { acceptFinding } from './nag';
-import * as iam from 'aws-cdk-lib/aws-iam';
 
 export interface WorkersStackProps extends StackProps {
   readonly config: StageConfig;
   readonly data: DataStack;
 }
 
-/**
- * The asynchronous half, shared by both front doors: the click consumer on the SQS queue and the
- * scheduled daily report. Whichever front door served a redirect, its click is counted here.
- */
 export class WorkersStack extends Stack {
-  readonly recordClicks: ServiceFunction;
-  readonly dailyReport: ServiceFunction;
-  readonly alarms: Alarms;
-
   constructor(scope: Construct, id: string, props: WorkersStackProps) {
     super(scope, id, props);
     const { config, data } = props;
     const env = { TABLE_NAME: data.table.tableName };
 
-    this.recordClicks = new ServiceFunction(this, 'RecordClicks', {
+    const recordClicks = new ServiceFunction(this, 'RecordClicks', {
       config, entry: 'record-clicks', environment: env,
       description: 'Aggregates click events from SQS into per-day and total counters',
       timeout: CLICK_CONSUMER_TIMEOUT, memoryMb: 256,
     });
-    grantTable(this.recordClicks.fn, data.table, data.key, ['PutItem', 'UpdateItem']);
-    this.recordClicks.fn.addEventSource(new SqsEventSource(data.clickQueue, {
+    grantTable(recordClicks.fn, data.table, data.key, ['PutItem', 'UpdateItem']);
+    recordClicks.fn.addEventSource(new SqsEventSource(data.clickQueue, {
       batchSize: 50,
       maxBatchingWindow: Duration.seconds(5),
       reportBatchItemFailures: true,
-      // A backlog drains at a pace DynamoDB on-demand absorbs without throttling, and the consumer
-      // never takes the account's whole concurrency away from the API functions.
+      // Without a cap, a backlog scales the consumer until it throttles DynamoDB or eats the account's concurrency.
       maxConcurrency: 5,
     }));
 
-    this.dailyReport = new ServiceFunction(this, 'DailyReport', {
+    const dailyReport = new ServiceFunction(this, 'DailyReport', {
       config, entry: 'daily-report', environment: env,
       description: 'Freezes the previous UTC day\'s top links into a report item',
       timeout: Duration.seconds(60), memoryMb: 256,
     });
-    grantTable(this.dailyReport.fn, data.table, data.key, ['Query'], { index: 'byDay' });
-    grantTable(this.dailyReport.fn, data.table, data.key, ['PutItem']);
+    grantTable(dailyReport.fn, data.table, data.key, ['Query'], { index: 'byDay' });
+    grantTable(dailyReport.fn, data.table, data.key, ['PutItem']);
 
-    // A failed invocation is retried by the scheduler, then parked here instead of disappearing.
     const scheduleDlq = new sqs.Queue(this, 'ScheduleDlq', {
       queueName: `links-${config.stage}-schedule-dlq`,
       encryption: sqs.QueueEncryption.KMS,
@@ -65,20 +55,19 @@ export class WorkersStack extends Stack {
     });
     acceptFinding(scheduleDlq, 'SQS3', 'This queue is the dead-letter queue of the daily report schedule target, which cdk-nag cannot see; a DLQ does not get a DLQ of its own.');
 
-    // A role for this one schedule. LambdaInvoke grants invoke on the function and its versions (arn:*).
     const scheduleRole = new iam.Role(this, 'ScheduleRole', {
       assumedBy: new iam.ServicePrincipal('scheduler.amazonaws.com', { conditions: { StringEquals: { 'aws:SourceAccount': this.account } } }),
       description: 'EventBridge Scheduler: invoke the daily report function, park failures in its DLQ',
     });
-    const fnLogicalId = this.getLogicalId(this.dailyReport.fn.node.defaultChild as CfnElement);
+    const fnLogicalId = this.getLogicalId(dailyReport.fn.node.defaultChild as CfnElement);
     acceptFinding(scheduleRole, `IAM5[Resource::<${fnLogicalId}.Arn>:*]`, 'lambda:InvokeFunction on the daily report function and its qualified ARNs (<arn>:*), as Function.grantInvoke writes it; no other function is reachable.');
-    data.key.grantEncryptDecrypt(scheduleRole); // the DLQ is encrypted with the stage key
+    data.key.grantEncryptDecrypt(scheduleRole); // to write to the encrypted DLQ
     acceptKmsWriteActions(scheduleRole);
     new scheduler.Schedule(this, 'DailyReportSchedule', {
       scheduleName: `links-${config.stage}-daily-report`,
       description: 'Build yesterday\'s top-links report, 15 minutes after midnight UTC',
       schedule: scheduler.ScheduleExpression.cron({ minute: '15', hour: '0', timeZone: TimeZone.ETC_UTC }),
-      target: new targets.LambdaInvoke(this.dailyReport.fn, {
+      target: new targets.LambdaInvoke(dailyReport.fn, {
         input: scheduler.ScheduleTargetInput.fromObject({}),
         retryAttempts: 3,
         maxEventAge: Duration.hours(2),
@@ -87,26 +76,26 @@ export class WorkersStack extends Stack {
       }),
     });
 
-    this.alarms = new Alarms(this, 'Alarms', { topic: data.alarmTopic, prefix: `links-${config.stage}-workers` });
-    this.alarms.add('ClickDlqNotEmpty', {
+    const alarms = new Alarms(this, 'Alarms', { topic: data.alarmTopic, prefix: `links-${config.stage}-workers` });
+    alarms.add('ClickDlqNotEmpty', {
       metric: data.clickDlq.metricApproximateNumberOfMessagesVisible({ period: FIVE_MINUTES, statistic: 'Maximum' }),
       threshold: 1, evaluationPeriods: 1, datapointsToAlarm: 1,
       description: 'Click messages failed five times and are parked in the DLQ.',
       runbook: 'dlq-redrive.md',
     });
-    this.alarms.add('ClickBacklog', {
+    alarms.add('ClickBacklog', {
       metric: data.clickQueue.metricApproximateAgeOfOldestMessage({ period: FIVE_MINUTES, statistic: 'Maximum' }),
       threshold: 900, evaluationPeriods: 3, datapointsToAlarm: 3,
       description: 'The oldest click has waited more than 15 minutes: the consumer is failing or too slow.',
       runbook: 'dlq-redrive.md',
     });
-    this.alarms.add('RecordClicksErrors', {
-      metric: this.recordClicks.fn.metricErrors({ period: ONE_MINUTE, statistic: 'Sum' }),
+    alarms.add('RecordClicksErrors', {
+      metric: recordClicks.fn.metricErrors({ period: ONE_MINUTE, statistic: 'Sum' }),
       threshold: 1,
       description: 'The click consumer is failing whole batches (timeouts or crashes, not single bad messages).',
       runbook: 'dlq-redrive.md',
     });
-    this.alarms.add('DailyReportFailed', {
+    alarms.add('DailyReportFailed', {
       metric: scheduleDlq.metricApproximateNumberOfMessagesVisible({ period: FIVE_MINUTES, statistic: 'Maximum' }),
       threshold: 1, evaluationPeriods: 1, datapointsToAlarm: 1,
       description: 'The daily report failed after all scheduler retries.',
@@ -117,7 +106,7 @@ export class WorkersStack extends Stack {
       dashboardName: `links-${config.stage}-workers`,
       defaultInterval: Duration.hours(6),
       widgets: [
-        [this.alarms.statusWidget()],
+        [alarms.statusWidget()],
         [
           new cloudwatch.GraphWidget({
             title: 'Click queue', width: 12,
@@ -132,8 +121,8 @@ export class WorkersStack extends Stack {
         [
           new cloudwatch.GraphWidget({
             title: 'Click consumer', width: 12,
-            left: [this.recordClicks.fn.metricInvocations(), this.recordClicks.fn.metricErrors(), this.recordClicks.fn.metricThrottles()],
-            right: [this.recordClicks.fn.metricDuration({ statistic: 'p99' })],
+            left: [recordClicks.fn.metricInvocations(), recordClicks.fn.metricErrors(), recordClicks.fn.metricThrottles()],
+            right: [recordClicks.fn.metricDuration({ statistic: 'p99' })],
           }),
           new cloudwatch.GraphWidget({
             title: 'Clicks recorded / failed (Powertools metrics)', width: 12,

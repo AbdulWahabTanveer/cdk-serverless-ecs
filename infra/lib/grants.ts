@@ -6,11 +6,7 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { IConstruct } from 'constructs';
 import { acceptFinding } from './nag';
 
-/**
- * Exactly the DynamoDB actions a caller uses, on the table (or one named index), plus the KMS use
- * that goes with them. The L2 grantReadData/grantWriteData helpers add Scan, BatchWrite, DeleteItem
- * and every index (`index/*`), which none of these callers need.
- */
+/** Instead of CDK's grantReadData/grantWriteData, which also hand out Scan, BatchWrite, DeleteItem and every index. */
 export function grantTable(
   grantee: iam.IGrantable,
   table: dynamodb.ITableV2,
@@ -30,9 +26,8 @@ export function grantTable(
 }
 
 /**
- * Read one secret encrypted with the stage key. Secret.grantRead would add the grantee to the key
- * policy in the Data stack, which makes Data depend on the compute stack (a cycle). Granting on the
- * principal's side works because the key policy already delegates to IAM in this account.
+ * Secret.grantRead writes the grantee into the key policy, and the key is in the Data stack, so Data
+ * would depend on the compute stack that already depends on it. Granting on the role avoids the cycle.
  */
 export function grantSecretRead(grantee: iam.IGrantable, secret: secretsmanager.ISecret, key: kms.IKey): void {
   const principal = grantee.grantPrincipal;
@@ -47,10 +42,6 @@ export function grantSecretRead(grantee: iam.IGrantable, secret: secretsmanager.
   }));
 }
 
-/**
- * kms:GenerateDataKey* and kms:ReEncrypt* are the action set CDK's own write grants use for a
- * customer-managed key (DynamoDB writes, SQS sends). The resource is the one stage key, not "*".
- */
 export function acceptKmsWriteActions(grantee: iam.IGrantable): void {
   const reason = 'Encrypt/decrypt action set for writes to a CMK-encrypted DynamoDB table or SQS queue (as in CDK grantWriteData/grantSendMessages); scoped to the single stage key ARN.';
   const principal = grantee.grantPrincipal as unknown as IConstruct;

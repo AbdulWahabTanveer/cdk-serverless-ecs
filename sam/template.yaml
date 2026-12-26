@@ -1,10 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Links service, serverless half, written in AWS SAM for comparison with the CDK app in infra/.
-  Same handlers (app/src/lambda), same table layout, same queue and schedule. It is not deployed by
-  CI; docs/adr/0005-cdk-vs-sam.md explains what differs and why the CDK version is the one we run.
-  Validate: make sam-validate   (sam validate --lint, in Docker, no AWS credentials)
+  The serverless half of the links service in AWS SAM, to compare with the CDK app in infra/. Not deployed by CI.
 
 Parameters:
   Stage:
@@ -40,7 +37,6 @@ Globals:
         NODE_OPTIONS: --enable-source-maps
 
 Resources:
-  # ---------------------------------------------------------------- data
   Key:
     Type: AWS::KMS::Key
     DeletionPolicy: Retain
@@ -151,7 +147,6 @@ Resources:
     Properties:
       KmsMasterKeyId: !Ref Key
 
-  # ---------------------------------------------------------------- API
   AccessLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -176,7 +171,6 @@ Resources:
               issuer: !Ref JwtIssuer
               audience: !Ref JwtAudience
 
-  # ---------------------------------------------------------------- functions
   # SAM policy templates are used where they match what the code does; where the template is broader
   # (DynamoDBCrudPolicy would also allow Scan, BatchWrite and DeleteItem on every index), the
   # statement is written out. CDK did the same with lib/grants.ts.
@@ -316,7 +310,6 @@ Resources:
             RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 7200 }
             DeadLetterConfig: { Arn: !GetAtt ScheduleDlq.Arn }
 
-  # ---------------------------------------------------------------- alarms (a subset; CDK generates the full set in a loop)
   Api5xxAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

@@ -18,32 +18,25 @@ export interface ServiceFunctionProps {
   readonly memoryMb?: number;
 }
 
-/**
- * Every function in the service is built the same way: ARM64, Node.js 24, bundled locally with
- * esbuild (no Docker), X-Ray active tracing, JSON logs into a log group with a retention, and its
- * own role that can write only to that log group. No AWS managed policy is attached, so the
- * function's permissions are exactly the grants its stack adds.
- */
+/** The role is made here, not by CDK, so it doesn't get AWSLambdaBasicExecutionRole: it can write to its own log group and nothing else. */
 export class ServiceFunction extends Construct {
   readonly fn: NodejsFunction;
-  readonly role: iam.Role;
-  readonly logGroup: logs.LogGroup;
 
   constructor(scope: Construct, id: string, props: ServiceFunctionProps) {
     super(scope, id);
     const { config } = props;
     const name = `links-${config.stage}-${props.entry}`;
 
-    this.logGroup = new logs.LogGroup(this, 'Logs', {
+    const logGroup = new logs.LogGroup(this, 'Logs', {
       logGroupName: `/aws/lambda/${name}`,
       retention: config.logRetentionDays,
       removalPolicy: config.retainData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
     });
-    this.role = new iam.Role(this, 'Role', {
+    const role = new iam.Role(this, 'Role', {
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
       description: `${name}: logs to its own log group; everything else is granted by the stack`,
     });
-    this.logGroup.grantWrite(this.role);
+    logGroup.grantWrite(role);
 
     this.fn = new NodejsFunction(this, 'Function', {
       functionName: name,
@@ -55,13 +48,12 @@ export class ServiceFunction extends Construct {
       architecture: lambda.Architecture.ARM_64,
       memorySize: props.memoryMb ?? config.lambda.memoryMb,
       timeout: props.timeout,
-      role: this.role,
-      logGroup: this.logGroup,
+      role,
+      logGroup,
       loggingFormat: lambda.LoggingFormat.JSON,
       applicationLogLevelV2: lambda.ApplicationLogLevel.INFO,
       systemLogLevelV2: lambda.SystemLogLevel.WARN,
       tracing: lambda.Tracing.ACTIVE,
-      reservedConcurrentExecutions: config.lambda.reservedConcurrency,
       environment: {
         POWERTOOLS_SERVICE_NAME: 'links',
         POWERTOOLS_METRICS_NAMESPACE: 'Links',
@@ -73,15 +65,13 @@ export class ServiceFunction extends Construct {
         format: OutputFormat.CJS,
         minify: true,
         sourceMap: true,
-        sourceMapMode: SourceMapMode.DEFAULT, // a separate .map file in the zip; INLINE doubles the bundle
-        // The SDK is bundled rather than taken from the runtime, so the code runs on the exact SDK
-        // version the tests ran against. It costs a few milliseconds of cold start.
+        sourceMapMode: SourceMapMode.DEFAULT,
+        // Bundle the AWS SDK too, so production runs the version the tests ran.
         externalModules: [],
-        forceDockerBundling: false,
       },
     });
 
-    acceptFinding(this.role, 'IAM5[Resource::*]',
+    acceptFinding(role, 'IAM5[Resource::*]',
       'Only xray:PutTraceSegments and xray:PutTelemetryRecords (added by active tracing) use "*": X-Ray has no resource-level permissions for them.');
     acceptFinding(this.fn, 'L1',
       'Pinned to Node.js 24 so Lambda, the container image (node:24) and CI run the same major; LAMBDA_RUNTIME in lib/config.ts moves all of them together.');

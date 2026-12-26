@@ -1,6 +1,3 @@
-// Shared by every function: Powertools logger, metrics and tracer, AWS clients created once per
-// execution environment (outside the handler, so warm invocations reuse connections), and a wrapper
-// that does what the Powertools middleware would do without pulling in middy.
 import { Logger } from '@aws-lambda-powertools/logger';
 import { Metrics, MetricUnit } from '@aws-lambda-powertools/metrics';
 import { Tracer } from '@aws-lambda-powertools/tracer';
@@ -14,7 +11,7 @@ export const metrics = new Metrics();
 export const tracer = new Tracer();
 
 export const dynamodb = tracer.captureAWSv3Client(new DynamoDBClient({}));
-export const documentClient = DynamoDBDocumentClient.from(dynamodb, { marshallOptions: { removeUndefinedValues: true } });
+const documentClient = DynamoDBDocumentClient.from(dynamodb, { marshallOptions: { removeUndefinedValues: true } });
 
 export function env(name: string): string {
   const value = process.env[name];
@@ -25,7 +22,7 @@ export function env(name: string): string {
 export const store = () => new LinkStore(documentClient, env('TABLE_NAME'));
 export const count = (metric: string) => metrics.addMetric(metric, MetricUnit.Count, 1);
 
-/** Adds the Lambda context to logs, a traced handler subsegment, cold-start annotations, and flushes metrics. */
+/** What the Powertools middy middleware does, without adding middy for one wrapper. */
 export function instrument<E, R>(fn: (event: E, context: Context) => Promise<R>) {
   return async (event: E, context: Context): Promise<R> => {
     logger.addContext(context);

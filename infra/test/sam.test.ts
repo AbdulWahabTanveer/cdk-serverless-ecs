@@ -1,5 +1,4 @@
-// sam/template.yaml is the SAM version of the serverless half. `make sam-validate` checks it is a valid
-// template; this checks it has not drifted from the code it describes.
+// Crude string checks that sam/template.yaml hasn't drifted. `sam validate --lint` in CI checks it's a valid template.
 import * as fs from 'fs';
 import * as path from 'path';
 import schema from '../../app/src/core/schema.json';

@@ -8,22 +8,17 @@ export interface AlarmSpec {
   readonly metric: cloudwatch.IMetric;
   readonly threshold: number;
   readonly description: string;
-  /** Number of periods to look at, and how many of them must breach (M of N). Defaults: 3 of 5. */
+  /** Defaults to 3 of 5. */
   readonly evaluationPeriods?: number;
   readonly datapointsToAlarm?: number;
   readonly comparison?: cloudwatch.ComparisonOperator;
-  /** Runbook in docs/runbooks, linked from the alarm so the person paged knows where to start. */
   readonly runbook: string;
 }
 
 const RUNBOOKS = 'https://github.com/AbdulWahabTanveer/cdk-serverless-ecs/blob/main/docs/runbooks';
 
-/**
- * Creates alarms that notify the stage's alarm topic on ALARM and on OK, and keeps a list of them
- * for the dashboard's alarm status widget. Missing data never alarms: a quiet API is not an outage.
- */
 export class Alarms extends Construct {
-  readonly all: cloudwatch.Alarm[] = [];
+  private readonly all: cloudwatch.Alarm[] = [];
 
   constructor(scope: Construct, id: string, private readonly props: { topic: sns.ITopic; prefix: string }) {
     super(scope, id);
@@ -38,7 +33,7 @@ export class Alarms extends Construct {
       evaluationPeriods: spec.evaluationPeriods ?? 5,
       datapointsToAlarm: spec.datapointsToAlarm ?? 3,
       comparisonOperator: spec.comparison ?? cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING, // no traffic isn't an outage
     });
     const action = new SnsAction(this.props.topic);
     alarm.addAlarmAction(action);

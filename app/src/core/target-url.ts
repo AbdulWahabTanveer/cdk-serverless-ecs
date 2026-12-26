@@ -1,8 +1,7 @@
 import { HttpError } from './errors.js';
 
-export const MAX_URL_LENGTH = 2048;
+const MAX_URL_LENGTH = 2048;
 
-/** Accepts absolute http(s) URLs only, without embedded credentials, and returns them normalised. */
 export function parseTargetUrl(input: unknown): string {
   if (typeof input !== 'string' || input.trim() === '') throw new HttpError(400, 'url is required');
   const trimmed = input.trim();
@@ -18,7 +17,6 @@ export function parseTargetUrl(input: unknown): string {
   return url.href;
 }
 
-/** ttlDays is optional; when given it must be a whole number of days between 1 and 3650. */
 export function parseTtlDays(input: unknown): number | undefined {
   if (input === undefined || input === null) return undefined;
   if (typeof input !== 'number' || !Number.isInteger(input) || input < 1 || input > 3650) {

@@ -1,10 +1,6 @@
 name: deploy
 
-# Manual only. Never runs on pull requests or pushes, never from a fork, never from a branch other
-# than main, and does nothing until the GitHub environment has AWS_DEPLOY_ROLE_ARN set (an output of
-# the Links-<stage>-GitHubDeploy stack). The AWS role trusts only this repository's GitHub
-# environment of the same name, so the environment's protection rules (required reviewers on prod)
-# apply to every deploy. See docs/runbooks/deploy.md.
+# Setup is in docs/runbooks/deploy.md. Until an environment has AWS_DEPLOY_ROLE_ARN, this stops at the first step.
 on:
   workflow_dispatch:
     inputs:

@@ -1,6 +1,4 @@
-// Creates the two tables in DynamoDB Local with the same keys, index and TTL as infra/lib/data-stack.ts
-// (both read src/core/schema.json). Runs directly with Node 24 type stripping:
-//   node app/scripts/local-tables.ts [endpoint]
+// Keep in step with infra/lib/data-stack.ts. Usage: node app/scripts/local-tables.ts [endpoint]
 import { CreateTableCommand, DynamoDBClient, ResourceInUseException, UpdateTimeToLiveCommand } from '@aws-sdk/client-dynamodb';
 import { pathToFileURL } from 'node:url';
 import schema from '../src/core/schema.json' with { type: 'json' };

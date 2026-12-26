@@ -26,11 +26,10 @@ export interface Report {
   readonly top: { code: string; clicks: number; uniques: number }[];
 }
 
-const DAY_STATS_RETENTION_DAYS = 400;  // a year of daily history plus slack, then TTL removes it
-const VISITOR_MARK_RETENTION_DAYS = 2; // only needed until the day is over
+const DAY_STATS_RETENTION_DAYS = 400;
+const VISITOR_MARK_RETENTION_DAYS = 2;
 const CREATE_ATTEMPTS = 3;
 
-/** All DynamoDB access for the service. One instance per process; the client is reused across calls. */
 export class LinkStore {
   constructor(
     private readonly db: DynamoDBDocumentClient,
@@ -50,7 +49,7 @@ export class LinkStore {
         await this.db.send(new PutCommand({
           TableName: this.tableName,
           Item: { ...keys.link(link.code), ...link, ...(expires ? { [TABLE.ttlAttribute]: epochSeconds(expires) } : {}) },
-          // A code is never reused, even after its link expired: old short links must not start pointing elsewhere.
+          // Also refuses the code of an expired link until TTL removes it.
           ConditionExpression: 'attribute_not_exists(pk)',
         }));
         return link;
@@ -70,7 +69,7 @@ export class LinkStore {
     return !!link.expiresAt && link.expiresAt <= this.now().toISOString();
   }
 
-  /** The link and its most recent days in one Query: 'DAY#...' sorts before 'LINK', so descending order returns the link first. */
+  /** One Query for both: 'DAY#...' sorts before 'LINK', so descending order gives the link first, then the newest days. */
   async stats(code: string, days = 30): Promise<{ link: Link; days: DayStats[] } | undefined> {
     const { Items = [] } = await this.db.send(new QueryCommand({
       TableName: this.tableName,
@@ -103,7 +102,6 @@ export class LinkStore {
     }
   }
 
-  /** Adds a batch's counts for one link and day: the day item (which feeds the byDay index) and the link's totals. */
   async addClicks(count: DayCount): Promise<void> {
     await this.db.send(new UpdateCommand({
       TableName: this.tableName,
@@ -120,7 +118,7 @@ export class LinkStore {
         TableName: this.tableName,
         Key: keys.link(count.code),
         UpdateExpression: 'ADD clicks :c, uniques :u',
-        // Never resurrect a link that was deleted or has expired out of the table.
+        // A late click must not recreate a link that TTL already removed.
         ConditionExpression: 'attribute_exists(pk)',
         ExpressionAttributeValues: { ':c': count.clicks, ':u': count.uniques },
       }));
@@ -129,7 +127,6 @@ export class LinkStore {
     }
   }
 
-  /** Freezes the top links of a day into one item, so reading a report is a single GetItem. */
   async buildDailyReport(day: string, limit = 10): Promise<Report> {
     const { Items = [] } = await this.db.send(new QueryCommand({
       TableName: this.tableName,

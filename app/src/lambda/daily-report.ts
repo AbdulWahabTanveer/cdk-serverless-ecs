@@ -1,8 +1,7 @@
 import { isDay, previousUtcDay } from '../core/days.js';
 import { instrument, logger, store } from './runtime.js';
 
-// Invoked by EventBridge Scheduler at 00:15 UTC for the day that just ended. A manual re-run can pass
-// { "day": "YYYY-MM-DD" } to rebuild an older report; the write is an overwrite, so re-runs are safe.
+// The schedule sends {} at 00:15 UTC. Invoke by hand with { "day": "YYYY-MM-DD" } to rebuild an older report.
 const links = store();
 
 export const handler = instrument(async (event: { day?: string }) => {

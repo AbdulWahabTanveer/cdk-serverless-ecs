@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { isCode } from './codes.js';
 import { isDay } from './days.js';
 
-/** What the front door puts on the queue for every redirect. It never contains the raw IP address. */
+/** One queue message per redirect. No raw IP address in it, ever. */
 export interface ClickEvent {
   readonly v: 1;
   readonly code: string;
@@ -15,10 +15,7 @@ export interface ClickPublisher {
   publish(event: ClickEvent): Promise<void>;
 }
 
-/**
- * A per-day pseudonymous visitor id: HMAC of day, IP and user agent with a secret salt. The salt
- * lives in Secrets Manager, so the id cannot be reversed or joined across days without it.
- */
+/** The day is part of the hash, so a visitor can't be followed from one day to the next without the salt. */
 export function visitorId(salt: string, ip: string, userAgent: string, day: string): string {
   return createHmac('sha256', salt).update(`${day}\n${ip}\n${userAgent}`).digest('base64url').slice(0, 22);
 }

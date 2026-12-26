@@ -18,19 +18,8 @@ export interface ServerlessStackProps extends StackProps {
   readonly data: DataStack;
 }
 
-/**
- * Front door 1: API Gateway HTTP API -> one Lambda function per route. Each function's role holds
- * only what its route needs (redirect: GetItem, SendMessage, read the salt; create: PutItem and the
- * idempotency table; stats: Query; report: GetItem). No VPC: DynamoDB, SQS and Secrets Manager are
- * reached over their public endpoints with IAM, so there is no NAT on this path.
- */
+/** One function per route, so the public redirect's role can read an item and send a message and nothing else. No VPC, so no NAT. */
 export class ServerlessStack extends Stack {
-  readonly api: apigw.HttpApi;
-  readonly functions: Record<'createLink' | 'redirect' | 'getStats' | 'getReport', ServiceFunction>;
-  readonly alarms: Alarms;
-  /** Public on purpose (anyone with a short link must be able to follow it); nag.ts acknowledges exactly this route. */
-  readonly redirectRoute: apigw.HttpRoute;
-
   constructor(scope: Construct, id: string, props: ServerlessStackProps) {
     super(scope, id, props);
     const { config, data } = props;
@@ -61,17 +50,16 @@ export class ServerlessStack extends Stack {
       config, entry: 'get-report', description: 'GET /reports/{day}', timeout: Duration.seconds(10), environment: table,
     });
     grantTable(getReport.fn, data.table, data.key, ['GetItem']);
-    this.functions = { createLink, redirect, getStats, getReport };
+    const functions = { createLink, redirect, getStats, getReport };
 
-    // The same issuer and audience the container checks with jose (app/src/server/auth.ts).
     const jwt = new HttpJwtAuthorizer('Jwt', config.auth.issuer, { jwtAudience: config.auth.audience });
-    this.api = new apigw.HttpApi(this, 'Api', {
+    const api = new apigw.HttpApi(this, 'Api', {
       apiName: `links-${config.stage}`,
       description: 'Links service, serverless front door',
       createDefaultStage: false,
     });
     const route = (path: string, method: apigw.HttpMethod, fn: ServiceFunction, auth: boolean) =>
-      this.api.addRoutes({
+      api.addRoutes({
         path, methods: [method],
         integration: new HttpLambdaIntegration(`${fn.node.id}Integration`, fn.fn),
         ...(auth ? { authorizer: jwt } : {}),
@@ -87,11 +75,10 @@ export class ServerlessStack extends Stack {
       removalPolicy: config.retainData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
     });
     new apigw.HttpStage(this, 'DefaultStage', {
-      httpApi: this.api,
+      httpApi: api,
       stageName: '$default',
       autoDeploy: true,
-      // Stage-wide throttling is the first concurrency guard: requests over it get 429 at the edge,
-      // before they can take Lambda concurrency from the click consumer.
+      // Over the limit is a 429 before Lambda is involved, so a spike here can't starve the click consumer.
       throttle: { rateLimit: config.api.rateLimit, burstLimit: config.api.burstLimit },
       accessLogSettings: {
         destination: new apigw.LogGroupLogDestination(accessLogs),
@@ -104,32 +91,31 @@ export class ServerlessStack extends Stack {
       },
     });
 
-    // ---- alarms and dashboard
-    this.alarms = new Alarms(this, 'Alarms', { topic: data.alarmTopic, prefix: `links-${config.stage}-serverless` });
+    const alarms = new Alarms(this, 'Alarms', { topic: data.alarmTopic, prefix: `links-${config.stage}-serverless` });
     const apiMetric = (metricName: string, statistic: string, period = ONE_MINUTE) => new cloudwatch.Metric({
-      namespace: 'AWS/ApiGateway', metricName, statistic, period, dimensionsMap: { ApiId: this.api.apiId, Stage: '$default' },
+      namespace: 'AWS/ApiGateway', metricName, statistic, period, dimensionsMap: { ApiId: api.apiId, Stage: '$default' },
     });
-    this.alarms.add('Api5xx', {
+    alarms.add('Api5xx', {
       metric: apiMetric('5xx', 'Sum'),
       threshold: config.alarms.serverErrorsPerMinute,
       description: `More than ${config.alarms.serverErrorsPerMinute} 5xx responses a minute in 3 of the last 5 minutes.`,
-      runbook: 'rollback.md',
+      runbook: 'bad-release.md',
     });
-    this.alarms.add('ApiLatencyP99', {
+    alarms.add('ApiLatencyP99', {
       metric: apiMetric('Latency', 'p99', FIVE_MINUTES),
       threshold: config.alarms.p99LatencyMs, evaluationPeriods: 3, datapointsToAlarm: 3,
       description: `p99 latency above ${config.alarms.p99LatencyMs} ms for 15 minutes.`,
       runbook: 'lambda-throttling.md',
     });
-    for (const [name, f] of Object.entries(this.functions)) {
+    for (const [name, f] of Object.entries(functions)) {
       const key = name[0]!.toUpperCase() + name.slice(1);
-      this.alarms.add(`${key}Errors`, {
+      alarms.add(`${key}Errors`, {
         metric: f.fn.metricErrors({ period: ONE_MINUTE, statistic: 'Sum' }),
         threshold: 1,
         description: `${f.fn.functionName} invocations are failing (uncaught errors or timeouts).`,
-        runbook: 'rollback.md',
+        runbook: 'bad-release.md',
       });
-      this.alarms.add(`${key}Throttles`, {
+      alarms.add(`${key}Throttles`, {
         metric: f.fn.metricThrottles({ period: FIVE_MINUTES, statistic: 'Sum' }),
         threshold: 1, evaluationPeriods: 2, datapointsToAlarm: 2,
         description: `${f.fn.functionName} is being throttled by Lambda.`,
@@ -137,12 +123,12 @@ export class ServerlessStack extends Stack {
       });
     }
 
-    const fns = Object.values(this.functions).map((f) => f.fn);
+    const fns = Object.values(functions).map((f) => f.fn);
     new cloudwatch.Dashboard(this, 'Dashboard', {
       dashboardName: `links-${config.stage}-serverless`,
       defaultInterval: Duration.hours(3),
       widgets: [
-        [this.alarms.statusWidget()],
+        [alarms.statusWidget()],
         [
           new cloudwatch.GraphWidget({ title: 'Requests and errors', width: 12, left: [apiMetric('Count', 'Sum')], right: [apiMetric('4xx', 'Sum'), apiMetric('5xx', 'Sum')] }),
           new cloudwatch.GraphWidget({
@@ -171,8 +157,7 @@ export class ServerlessStack extends Stack {
       ],
     });
 
-    this.redirectRoute = redirectRoute!;
-    acceptFinding(this.redirectRoute, 'APIG4', 'GET /{code} is the public redirect: anyone holding a short link must be able to follow it. Every other route has the JWT authorizer (asserted in test/serverless.test.ts).');
-    new CfnOutput(this, 'ApiUrl', { value: this.api.apiEndpoint });
+    acceptFinding(redirectRoute!, 'APIG4', 'GET /{code} is the public redirect: anyone holding a short link must be able to follow it. Every other route has the JWT authorizer (asserted in test/serverless.test.ts).');
+    new CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
   }
 }

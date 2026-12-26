@@ -15,15 +15,10 @@ export interface DataStackProps extends StackProps {
   readonly config: StageConfig;
 }
 
-/** The click consumer's timeout; the queue's visibility timeout must be at least six times this (AWS guidance for Lambda + SQS). */
+/** AWS wants the queue's visibility timeout at six times this or more. */
 export const CLICK_CONSUMER_TIMEOUT = Duration.seconds(30);
 
-/**
- * Everything stateful, shared by both front doors: the table, the idempotency table, the click
- * queue, the IP salt and the alarm topic, all under one customer-managed key per stage. Kept apart
- * from the compute stacks so a routine deploy of a function never touches a table, and termination
- * protection can sit on this stack alone in prod.
- */
+/** Everything stateful, in its own stack so deploying a function never touches a table. */
 export class DataStack extends Stack {
   readonly key: kms.Key;
   readonly table: dynamodb.TableV2;
@@ -38,8 +33,7 @@ export class DataStack extends Stack {
     const { config } = props;
     const removalPolicy = config.retainData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
 
-    // One key per stage: data in each account can be audited and revoked on its own. It is also what
-    // lets CloudWatch publish to an encrypted SNS topic (the AWS managed SNS key cannot be shared with CloudWatch).
+    // The alarm topic is why this can't be the AWS managed key: CloudWatch isn't allowed to use that one.
     this.key = new kms.Key(this, 'Key', {
       alias: `alias/links-${config.stage}`,
       description: `links ${config.stage}: tables, queues, alarm topic, secret`,
@@ -68,7 +62,7 @@ export class DataStack extends Stack {
       removalPolicy,
       contributorInsightsSpecification: { enabled: config.stage === 'prod' },
       globalSecondaryIndexes: [{
-        // Sparse: only per-day counter items carry gsi1pk. Sorted by clicks, so the top links of a day are one Query.
+        // Sorted by clicks, so a day's top links are one Query.
         indexName: t.byDayIndex.name,
         partitionKey: { name: t.byDayIndex.partitionKey, type: dynamodb.AttributeType.STRING },
         sortKey: { name: t.byDayIndex.sortKey, type: dynamodb.AttributeType.NUMBER },
@@ -77,8 +71,7 @@ export class DataStack extends Stack {
       }],
     });
 
-    // Powertools idempotency records: short-lived and rebuilt by retries, so the table is not retained.
-    // PITR stays on anyway: the table is tiny, so it costs next to nothing and keeps the posture uniform.
+    // Records live 24 hours, so there's nothing to retain. Powertools has its own key layout, hence a second table.
     this.idempotencyTable = new dynamodb.TableV2(this, 'Idempotency', {
       tableName: `links-${config.stage}-idempotency`,
       partitionKey: { name: schema.idempotencyTable.partitionKey, type: dynamodb.AttributeType.STRING },
@@ -92,7 +85,7 @@ export class DataStack extends Stack {
     const queueDefaults = {
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: this.key,
-      // Reuse a data key for an hour instead of five minutes: far fewer KMS calls per message.
+      // The default is five minutes. An hour means far fewer KMS calls to pay for.
       dataKeyReuse: Duration.hours(1),
       enforceSSL: true,
     };
@@ -110,8 +103,6 @@ export class DataStack extends Stack {
       deadLetterQueue: { queue: this.clickDlq, maxReceiveCount: 5 },
     });
 
-    // The salt for visitor ids. Never rotated automatically: rotating it mid-day would count every
-    // visitor of that day twice. Rotation is a deliberate, documented change (docs/runbooks).
     this.ipSalt = new secretsmanager.Secret(this, 'IpSalt', {
       secretName: `links/${config.stage}/ip-salt`,
       description: 'HMAC salt for per-day visitor ids; raw IP addresses are never stored',
@@ -119,14 +110,14 @@ export class DataStack extends Stack {
       generateSecretString: { passwordLength: 48, excludePunctuation: true },
       removalPolicy,
     });
-    acceptFinding(this.ipSalt, 'SMG4', 'Automatic rotation would reset visitor ids mid-day and double-count uniques. The salt is rotated deliberately, at midnight UTC, by the runbook in docs/runbooks/deploy.md.');
+    acceptFinding(this.ipSalt, 'SMG4', 'Automatic rotation would reset visitor ids mid-day and double-count uniques. The salt is rotated deliberately, at midnight UTC, as described in docs/runbooks/deploy.md.');
 
     this.alarmTopic = new sns.Topic(this, 'Alarms', {
       topicName: `links-${config.stage}-alarms`,
       masterKey: this.key,
       enforceSSL: true,
     });
-    // Subscribe at deploy time so no address is kept in the repository: cdk deploy -c alarmEmail=...
+    // cdk deploy -c alarmEmail=... keeps the address out of the repo.
     const email = this.node.tryGetContext('alarmEmail');
     if (email) this.alarmTopic.addSubscription(new EmailSubscription(String(email)));
   }

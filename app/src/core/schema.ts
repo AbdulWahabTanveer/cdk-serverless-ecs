@@ -1,19 +1,15 @@
-// Single-table layout (docs/adr/0002-single-table-design.md). The key names live in schema.json, which
-// the CDK Data stack, the local table script and infra/test/sam.test.ts also read.
+// Key names are in schema.json because the CDK stack, the local table script and the SAM test read them too.
 import schema from './schema.json' with { type: 'json' };
 
 export const TABLE = schema.table;
 export const IDEMPOTENCY_TABLE = schema.idempotencyTable;
 
 export const keys = {
-  /** The link itself, with its running totals. */
   link: (code: string) => ({ pk: `LINK#${code}`, sk: 'LINK' }),
-  /** Clicks for one link on one UTC day. Also the only item type in the byDay index (sparse). */
+  // The only item type in the byDay index.
   day: (code: string, day: string) => ({ pk: `LINK#${code}`, sk: `DAY#${day}` }),
-  /** Marks that a visitor was already counted for a link today; expires after two days. */
+  // Own partition, so the stats query never pages through marks.
   visitor: (code: string, day: string, visitor: string) => ({ pk: `VISIT#${code}#${day}`, sk: visitor }),
-  /** The frozen top-links report for one day, written by the scheduled job. */
   report: (day: string) => ({ pk: `REPORT#${day}`, sk: 'TOP' }),
-  /** Partition key of the byDay index. */
   dayIndex: (day: string) => `DAY#${day}`,
 };

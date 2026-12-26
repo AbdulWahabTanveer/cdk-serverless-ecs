@@ -4,7 +4,6 @@ import { LinksApi } from '../core/api.js';
 import { baseUrl, requestBody, toHttpResponse } from './http.js';
 import { count, dynamodb, env, instrument, logger, store } from './runtime.js';
 
-// POST /links  (JWT authorizer on the route)
 const api = new LinksApi({
   store: store(),
   logger,

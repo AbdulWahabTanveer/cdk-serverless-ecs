@@ -5,7 +5,7 @@ import lookups from '../cdk.context.json';
 import { STAGES, StageName } from '../lib/config';
 import { buildStage } from '../lib/stage';
 
-/** The same context `cdk synth` sees (feature flags from cdk.json, lookups from cdk.context.json), so tests need no AWS access. */
+// new App() in a test doesn't read cdk.json or cdk.context.json by itself.
 export const appContext = { ...cdkJson.context, ...lookups };
 
 export type StageTemplates = Record<'data' | 'workers' | 'serverless' | 'fargate' | 'deploy', Template> & { stacks: Stack[] };
@@ -28,7 +28,6 @@ export const STAGE_NAMES: StageName[] = ['dev', 'prod'];
 
 type Statement = { Effect: string; Action: string | string[]; Resource: unknown };
 
-/** Every IAM policy statement in a template (inline policies and role policies), with the logical id that owns it. */
 export function statements(t: Template): { owner: string; statement: Statement }[] {
   const out: { owner: string; statement: Statement }[] = [];
   for (const [id, r] of Object.entries(t.findResources('AWS::IAM::Policy'))) {
@@ -42,7 +41,6 @@ export function statements(t: Template): { owner: string; statement: Statement }
 
 export const actionsOf = (s: Statement) => (Array.isArray(s.Action) ? s.Action : [s.Action]);
 
-/** Actions granted to the role of one Lambda function (by the construct id used in the stack, e.g. 'Redirect'). */
 export function functionActions(t: Template, constructId: string): string[] {
   const policies = Object.entries(t.findResources('AWS::IAM::Policy')).filter(([id]) => id.startsWith(`${constructId}RoleDefaultPolicy`));
   if (policies.length !== 1) throw new Error(`expected one policy for ${constructId}, found ${policies.length}`);

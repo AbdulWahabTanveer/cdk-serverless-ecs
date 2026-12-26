@@ -22,7 +22,7 @@ describe.each(STAGE_NAMES)('GitHub deploy role (%s)', (stage) => {
   });
 
   test('can only assume the four CDK bootstrap roles of its own account', () => {
-    const role = Object.entries(t.findResources('AWS::IAM::Policy')).find(([id]) => id.startsWith('GitHubRoleDefaultPolicy'))![1];
+    const role = Object.entries(t.findResources('AWS::IAM::Policy')).find(([id]) => id.startsWith('RoleDefaultPolicy'))![1];
     expect(role.Properties.PolicyDocument.Statement).toEqual([{
       Effect: 'Allow',
       Action: ['sts:AssumeRole', 'sts:TagSession'],

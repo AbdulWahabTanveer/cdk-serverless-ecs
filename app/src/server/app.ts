@@ -12,13 +12,8 @@ export interface ServerOptions {
   readonly logger: Logger;
 }
 
-/**
- * The container's HTTP layer: routing, auth, body limits and access logs. Business logic is in
- * LinksApi, shared with the Lambda handlers, so both front doors answer the same way.
- */
 export interface App {
   readonly server: Server;
-  /** Stop taking new work, let in-flight requests finish, then close. ECS sends SIGTERM after deregistering the task. */
   drain(): Promise<void>;
 }
 
@@ -36,7 +31,7 @@ export function createApp({ api, authorize, logger }: ServerOptions): App {
     }
     send(res, result);
     const name = routeName(req);
-    // Load balancer health checks arrive every few seconds; keep them out of the info-level access log.
+    // Health checks every few seconds would drown the access log.
     (name === '/healthz' && result.status === 200 ? logger.debug : logger.info).call(logger, 'request', {
       method: req.method, route: name, status: result.status,
       durationMs: Number((process.hrtime.bigint() - started) / 1_000_000n),
@@ -48,7 +43,7 @@ export function createApp({ api, authorize, logger }: ServerOptions): App {
     const parts = url.pathname.split('/').filter(Boolean);
     const method = req.method ?? 'GET';
 
-    // Liveness only: it must not depend on DynamoDB, or a DynamoDB blip would make the ALB drain every task at once.
+    // Doesn't touch DynamoDB on purpose. If it did, one DynamoDB blip would make the ALB drain every task at once.
     if (method === 'GET' && url.pathname === '/healthz') return { status: draining ? 503 : 200, body: { status: draining ? 'draining' : 'ok' } };
 
     if (method === 'POST' && url.pathname === '/links') {
@@ -69,8 +64,8 @@ export function createApp({ api, authorize, logger }: ServerOptions): App {
     return { status: 404, body: { message: 'Not found' } };
   }
 
-  // The ALB idle timeout is 60 s; Node must keep idle connections open longer, or the ALB reuses a
-  // socket Node has just closed and the client sees a 502.
+  // Longer than the ALB's 60 s idle timeout. The other way round, the ALB reuses a socket Node has
+  // just closed and the client gets a random 502.
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
   server.requestTimeout = 30_000;
@@ -109,10 +104,7 @@ const header = (req: IncomingMessage, name: string): string | undefined => {
   return Array.isArray(value) ? value[0] : value;
 };
 
-/**
- * Behind one ALB, the last X-Forwarded-For entry is the address the ALB saw. Earlier entries come
- * from the client and can be anything, so they are never trusted.
- */
+/** The last X-Forwarded-For entry is the one the ALB added. The earlier ones are whatever the client sent. */
 export function clientIp(req: IncomingMessage): string {
   const forwarded = header(req, 'x-forwarded-for');
   const last = forwarded?.split(',').map((s) => s.trim()).filter(Boolean).pop();
@@ -124,7 +116,7 @@ function baseUrl(req: IncomingMessage): string {
   return `${proto}://${header(req, 'host') ?? 'localhost'}`;
 }
 
-/** Route templates, not raw paths, so short codes do not end up as high-cardinality log fields. */
+/** Templates instead of raw paths, so logs can be grouped by route. */
 function routeName(req: IncomingMessage): string {
   const path = (req.url ?? '/').split('?')[0]!;
   if (path === '/healthz' || path === '/links') return path;

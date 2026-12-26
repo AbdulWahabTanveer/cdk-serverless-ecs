@@ -1,6 +1,5 @@
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-/** The UTC calendar day, as YYYY-MM-DD. Every counter and report is keyed by UTC day. */
 export const utcDay = (date: Date): string => date.toISOString().slice(0, 10);
 
 export function previousUtcDay(date: Date): string {

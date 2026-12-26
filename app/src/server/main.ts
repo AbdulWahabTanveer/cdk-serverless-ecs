@@ -9,8 +9,6 @@ import { LinkStore } from '../core/store.js';
 import { allowAll, jwtAuthorizer } from './auth.js';
 import { createApp } from './app.js';
 
-// Configuration comes from the task definition: plain values as environment variables, the IP salt
-// injected by ECS from Secrets Manager. Locally, docker-compose.yml sets the same names.
 const logger = new Logger({ serviceName: 'links' });
 
 function env(name: string): string {
@@ -52,7 +50,7 @@ server.listen(port, () => logger.info('listening', { port }));
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, async () => {
     logger.info('shutting down', { signal });
-    // stopTimeout in the task definition is 30 s; give up a little before ECS sends SIGKILL.
+    // ECS sends SIGKILL after stopTimeout (30 s).
     setTimeout(() => process.exit(1), 25_000).unref();
     await drain();
     process.exit(0);

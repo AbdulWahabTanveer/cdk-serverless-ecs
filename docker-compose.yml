@@ -1,8 +1,4 @@
-# The container front door on a laptop: the same image Fargate runs, DynamoDB Local instead of
-# DynamoDB, ElasticMQ instead of SQS. No AWS account or credentials involved.
-#   make local-up         start it and create the tables
-#   make local-test       start it, run the integration test, stop it
-# Host ports are only bound to 127.0.0.1 and can be moved with DDB_PORT, SQS_PORT and API_PORT.
+# Use `make local-up`: it also creates the tables. Ports can be moved with DDB_PORT, SQS_PORT and API_PORT.
 name: cdk-serverless-ecs
 
 services:
@@ -25,7 +21,7 @@ services:
       IDEMPOTENCY_TABLE_NAME: links-local-idempotency
       CLICK_QUEUE_URL: http://sqs:9324/000000000000/links-local-clicks
       IP_HASH_SALT: local-only-salt
-      AUTH_DISABLED: "true"  # local only; the task definition always sets JWT_ISSUER, JWT_AUDIENCE and JWKS_URL
+      AUTH_DISABLED: "true"
       AWS_REGION: us-east-1
       AWS_ACCESS_KEY_ID: local          # DynamoDB Local and ElasticMQ accept any credentials
       AWS_SECRET_ACCESS_KEY: local

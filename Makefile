@@ -1,6 +1,4 @@
-# Everything CI does, runnable locally. Needs Node.js 24 and Docker. Nothing here talks to AWS:
-# every CDK command runs with credentials blanked and a fake default account, and synth reads the
-# availability-zone lookup from infra/cdk.context.json.
+# CDK runs with blank credentials so nothing here can reach AWS by accident.
 NO_AWS   := env AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= AWS_SESSION_TOKEN= AWS_PROFILE=__none__ \
             AWS_CONFIG_FILE=/nonexistent AWS_SHARED_CREDENTIALS_FILE=/nonexistent \
             CDK_DEFAULT_ACCOUNT=123456789012 CDK_DEFAULT_REGION=us-east-1
@@ -26,7 +24,6 @@ test:
 	cd app && npm test
 	cd infra && $(NO_AWS) npm test
 
-# Both stages, with esbuild bundling and cdk-nag. Output in infra/cdk.out/<stage>.
 synth:
 	cd infra && rm -rf cdk.out && $(NO_AWS) npm run synth
 
@@ -43,7 +40,6 @@ check: lint typecheck test cfn-lint sam-validate local-test
 image:
 	docker build -t cdk-serverless-ecs-api:local app
 
-# The container front door against DynamoDB Local and ElasticMQ (docker-compose.yml).
 local-up:
 	docker compose up -d --build --wait
 	cd app && node scripts/local-tables.ts

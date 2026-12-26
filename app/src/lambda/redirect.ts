@@ -7,7 +7,6 @@ import { SqsClickPublisher } from '../core/sqs-publisher.js';
 import { toHttpResponse } from './http.js';
 import { count, env, instrument, logger, store, tracer } from './runtime.js';
 
-// GET /{code}  (public)
 const secrets = new SecretsProvider({ awsSdkV3Client: tracer.captureAWSv3Client(new SecretsManagerClient({})) });
 const saltArn = env('IP_SALT_SECRET_ARN');
 
@@ -16,7 +15,7 @@ const api = new LinksApi({
   logger,
   count,
   clicks: new SqsClickPublisher(tracer.captureAWSv3Client(new SQSClient({})), env('CLICK_QUEUE_URL')),
-  // Cached for five minutes per execution environment, so the hot path almost never calls Secrets Manager.
+  // maxAge is in seconds. A rotated salt takes up to five minutes to reach every warm function.
   salt: async () => String(await secrets.get(saltArn, { maxAge: 300 })),
 });
 

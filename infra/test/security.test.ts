@@ -1,5 +1,4 @@
-// Posture checks across every stack of both stages. These are deliberately blunt: they fail on any
-// new resource that does not meet the bar, not only on the ones written so far.
+// These loop over every resource in every stack, so something added later has to pass them too.
 import { App, Validations } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { AwsSolutionsChecks } from 'cdk-nag';
@@ -7,7 +6,7 @@ import { STAGES } from '../lib/config';
 import { buildStage } from '../lib/stage';
 import { actionsOf, appContext, STAGE_NAMES, statements, synthStage } from './helpers';
 
-// The only actions allowed on Resource "*", each because the service has no resource-level permissions for it.
+// AWS has no resource-level permissions for these.
 const ALLOWED_ON_ANY_RESOURCE = new Set(['xray:PutTraceSegments', 'xray:PutTelemetryRecords', 'ecr:GetAuthorizationToken']);
 
 describe.each(STAGE_NAMES)('security posture (%s)', (stage) => {
@@ -33,7 +32,6 @@ describe.each(STAGE_NAMES)('security posture (%s)', (stage) => {
       // (Vpc restrictDefaultSecurityGroup). Its role comes with AWSLambdaBasicExecutionRole.
       if (id.startsWith('CustomVpcRestrictDefaultSGCustomResourceProviderRole')) continue;
       const managed = JSON.stringify(role.Properties.ManagedPolicyArns ?? []);
-      expect(managed).not.toContain('arn:aws:iam::aws:policy');
       expect(managed).not.toMatch(/iam::aws:policy/);
     }
   });

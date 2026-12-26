@@ -11,14 +11,8 @@ export interface AlbWafProps {
   readonly logRetentionDays: number;
 }
 
-/**
- * A regional web ACL for the ALB: AWS managed rule groups for common exploits, known bad inputs and
- * IP reputation, plus a per-IP rate limit. HTTP APIs cannot have a web ACL, which is one of the
- * differences docs/adr/0001-serverless-or-fargate.md lists.
- */
+/** Only the ALB gets this. HTTP APIs can't have a web ACL. */
 export class AlbWaf extends Construct {
-  readonly webAcl: wafv2.CfnWebACL;
-
   constructor(scope: Construct, id: string, props: AlbWafProps) {
     super(scope, id);
     const visibility = (metricName: string) => ({ cloudWatchMetricsEnabled: true, sampledRequestsEnabled: true, metricName });
@@ -29,7 +23,7 @@ export class AlbWaf extends Construct {
       visibilityConfig: visibility(name),
     });
 
-    this.webAcl = new wafv2.CfnWebACL(this, 'WebAcl', {
+    const webAcl = new wafv2.CfnWebACL(this, 'WebAcl', {
       name: props.name,
       scope: 'REGIONAL',
       defaultAction: { allow: {} },
@@ -47,16 +41,16 @@ export class AlbWaf extends Construct {
         },
       ],
     });
-    new wafv2.CfnWebACLAssociation(this, 'Association', { resourceArn: props.resourceArn, webAclArn: this.webAcl.attrArn });
+    new wafv2.CfnWebACLAssociation(this, 'Association', { resourceArn: props.resourceArn, webAclArn: webAcl.attrArn });
 
-    // WAF requires the log group name to start with aws-waf-logs-. Authorization headers are redacted.
+    // WAF rejects a log group whose name doesn't start with aws-waf-logs-.
     const logGroup = new logs.LogGroup(this, 'Logs', {
       logGroupName: `aws-waf-logs-${props.name}`,
       retention: props.logRetentionDays,
       removalPolicy: props.retainLogs ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
     });
     new wafv2.CfnLoggingConfiguration(this, 'Logging', {
-      resourceArn: this.webAcl.attrArn,
+      resourceArn: webAcl.attrArn,
       logDestinationConfigs: [logGroup.logGroupArn],
       redactedFields: [{ singleHeader: { Name: 'authorization' } }],
     });

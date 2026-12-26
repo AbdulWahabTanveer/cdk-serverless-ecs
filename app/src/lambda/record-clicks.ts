@@ -3,8 +3,6 @@ import type { SQSBatchResponse, SQSEvent } from 'aws-lambda';
 import { recordClicks } from '../core/record-clicks.js';
 import { instrument, logger, metrics, store } from './runtime.js';
 
-// SQS consumer for the click queue. The event source mapping has ReportBatchItemFailures on, so only
-// the failed messages go back to the queue (and, after maxReceiveCount, to the DLQ).
 const links = store();
 
 export const handler = instrument(async (event: SQSEvent): Promise<SQSBatchResponse> => {

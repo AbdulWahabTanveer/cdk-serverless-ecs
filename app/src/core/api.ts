@@ -11,7 +11,6 @@ import { HttpError } from './errors.js';
 import type { Link, LinkStore } from './store.js';
 import { parseTargetUrl, parseTtlDays } from './target-url.js';
 
-/** What every operation returns. The Lambda and the container adapters only translate this shape. */
 export interface ApiResult {
   readonly status: number;
   readonly headers?: Record<string, string>;
@@ -32,27 +31,21 @@ interface CreateInput {
 export interface LinksApiOptions {
   readonly store: LinkStore;
   readonly logger: Logger;
-  /** Needed by create(): where idempotency records are kept. */
+  /** Only create() needs this; only redirect() needs clicks and salt. */
   readonly idempotency?: BasePersistenceLayer;
-  /** Needed by redirect(). */
   readonly clicks?: ClickPublisher;
   readonly salt?: () => Promise<string>;
-  /** Called with a metric name for events worth counting (the Lambda adapter forwards these to CloudWatch). */
   readonly count?: (metric: string) => void;
-  readonly now?: () => Date;
 }
 
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
 
-/**
- * The service's operations, independent of how a request arrives. API Gateway + Lambda and the
- * Fargate container both call these, so the two deployments behave identically by construction.
- */
+/** The service without any HTTP in it. src/lambda and src/server only translate requests into these calls. */
 export class LinksApi {
   private readonly createIdempotent?: (input: CreateInput) => Promise<LinkView>;
   private readonly idempotencyConfig = new IdempotencyConfig({
     eventKeyJmesPath: 'idempotencyKey',
-    // Reusing a key with a different body is a client bug: reject it instead of returning the old link.
+    // Same key, different body: 422 instead of quietly returning the old link.
     payloadValidationJmesPath: '[url, ttlDays]',
     expiresAfterSeconds: 24 * 3600,
   });
@@ -62,14 +55,13 @@ export class LinksApi {
       this.createIdempotent = makeIdempotent((input: CreateInput) => this.createLink(input), {
         persistenceStore: opts.idempotency,
         config: this.idempotencyConfig,
-        // A fixed prefix instead of the function name: a client that retries through the other front
-        // door (Lambda or container) with the same key still gets the same link.
+        // The default prefix is the function name, which would break a retry that lands on the other front door.
         keyPrefix: 'links.create',
       });
     }
   }
 
-  /** Lets idempotency records of a timed-out invocation expire with the invocation, not after 24 hours. */
+  /** Without this, a timed-out invocation leaves its key INPROGRESS for 24 hours. */
   registerLambdaContext(context: Context): void {
     this.idempotencyConfig.registerLambdaContext(context);
   }
@@ -133,9 +125,9 @@ export class LinksApi {
     return { ...link, shortUrl: `${input.baseUrl.replace(/\/$/, '')}/${link.code}` };
   }
 
-  // A lost click is better than a failed redirect: publishing errors are logged and counted, never returned.
+  // Losing a click is fine. Failing a redirect because SQS is down isn't.
   private async recordClick(code: string, ip: string, userAgent: string) {
-    const now = (this.opts.now ?? (() => new Date()))();
+    const now = new Date();
     const day = utcDay(now);
     try {
       const salt = await this.opts.salt!();

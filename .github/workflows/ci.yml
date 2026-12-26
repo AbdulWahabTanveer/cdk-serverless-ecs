@@ -1,9 +1,5 @@
 name: ci
 
-# Every pull request and push to main: lint, typecheck and unit tests for the service; the container
-# image built for ARM64 and scanned; the container run against DynamoDB Local and ElasticMQ; CDK
-# assertions, cdk-nag and synth of both stages with no AWS credentials; cfn-lint on the synthesized
-# templates; and the SAM template validated. Nothing here can reach an AWS account.
 on:
   pull_request:
   push:
@@ -57,7 +53,7 @@ jobs:
 
   image:
     name: ARM64 image build and scan
-    # The task definition runs on Graviton; build on an ARM runner instead of emulating with QEMU.
+    # The task runs on Graviton. An ARM runner is much faster than QEMU.
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,8 +73,7 @@ jobs:
     name: AWS CDK (lint, tests, cdk-nag, synth, cfn-lint)
     runs-on: ubuntu-latest
     env:
-      # No credentials exist in this job. The fake default account only satisfies the CLI; every
-      # stack's account comes from infra/lib/config.ts, and lookups from infra/cdk.context.json.
+      # Fake. The CLI wants something here; the stacks use the accounts in infra/lib/config.ts.
       CDK_DEFAULT_ACCOUNT: "123456789012"
       CDK_DEFAULT_REGION: us-east-1
     defaults: { run: { working-directory: infra } }

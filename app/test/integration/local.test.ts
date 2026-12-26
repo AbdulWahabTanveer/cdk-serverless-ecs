@@ -1,7 +1,5 @@
-// Runs against `docker compose up`: the real container image, DynamoDB Local and ElasticMQ. It drives
-// the HTTP API like a client would, then runs the click consumer and the daily report job (the same
-// code the Lambda functions run) against the local queue and table, and reads the results back.
-//   make local-test
+// Needs the compose stack; `make local-test` starts it. There is no Lambda locally, so the consumer and
+// the report job are called directly against ElasticMQ and DynamoDB Local.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DeleteMessageBatchCommand, PurgeQueueCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';

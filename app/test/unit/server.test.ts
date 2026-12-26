@@ -1,5 +1,3 @@
-// The container's HTTP layer on a real socket: routing, JWT checks, body limits, client IP handling
-// behind the ALB and graceful drain. DynamoDB and SQS are mocked.
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Logger } from '@aws-lambda-powertools/logger';

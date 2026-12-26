@@ -1,6 +1,4 @@
-// The Lambda handlers end to end inside the process: API Gateway event in, response out, with every
-// AWS call answered by aws-sdk-client-mock. Handlers read their configuration at import time, so
-// the environment is set first and each handler is imported fresh.
+// Handlers read their environment at import time, so it is set first and each test imports them fresh.
 import { DynamoDBClient, PutItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';

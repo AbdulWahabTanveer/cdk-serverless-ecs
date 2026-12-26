@@ -15,5 +15,4 @@ export function requestBody(event: APIGatewayProxyEventV2): string | undefined {
   return event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body;
 }
 
-/** API Gateway already knows its own domain; the short URL points back at whatever host served the request. */
 export const baseUrl = (event: APIGatewayProxyEventV2) => `https://${event.requestContext.domainName}`;

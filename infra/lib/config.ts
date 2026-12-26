@@ -1,5 +1,4 @@
-// Everything that differs between dev and prod, in one typed place. Each stage is its own AWS
-// account. The account IDs are placeholders: replace them, or pass -c account=... at deploy time.
+// The account IDs, certificate ARNs and issuers are placeholders. This has never been deployed.
 import * as path from 'path';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
 
@@ -9,24 +8,19 @@ export interface StageConfig {
   readonly stage: StageName;
   readonly account: string;
   readonly region: string;
-  /** Fixed, so synth never has to look them up (cdk.context.json holds the matching lookup result). */
+  /** Written down so synth works without credentials (cdk.context.json has the matching lookup result). */
   readonly availabilityZones: string[];
   readonly vpcCidr: string;
-  /** NAT gateways for the Fargate VPC: 1 in dev (one AZ dependency, ~1/3 of the cost), one per AZ in prod. See docs/adr/0004-nat-strategy.md. */
   readonly natGateways: number;
-  /** prod keeps data, logs and keys when a stack is deleted; dev cleans up after itself. */
   readonly retainData: boolean;
   readonly logRetentionDays: number;
 
-  /** Who issues the JWTs for the write and stats routes. Both front doors check the same issuer and audience. */
   readonly auth: { readonly issuer: string; readonly audience: string[]; readonly jwksUrl: string };
 
   readonly lambda: {
     readonly memoryMb: number;
-    /** Optional cap per function. Leave unset in a new account: its regional limit can be as low as 10, and reservations come out of it. */
-    readonly reservedConcurrency?: number;
   };
-  /** HTTP API stage throttling (requests per second, steady and burst). It is also the Lambda concurrency guard. */
+  /** Requests per second for the whole stage. */
   readonly api: { readonly rateLimit: number; readonly burstLimit: number };
 
   readonly fargate: {
@@ -34,24 +28,20 @@ export interface StageConfig {
     readonly memoryMiB: number;
     readonly minTasks: number;
     readonly maxTasks: number;
-    /** ACM certificate for the ALB's HTTPS listener (placeholder ARN; create or import one per account). */
     readonly certificateArn: string;
     readonly containerInsights: 'enabled' | 'enhanced';
   };
 
   readonly alarms: {
-    /** p99 latency that pages someone, for either front door. */
     readonly p99LatencyMs: number;
-    /** 5xx responses per minute before the error alarm fires. */
     readonly serverErrorsPerMinute: number;
   };
-  /** WAF rate-based rule on the ALB: requests per client IP per 5 minutes. */
+  /** Per client IP. */
   readonly wafRateLimitPer5Min: number;
 
   readonly github: {
-    /** The GitHub environment the deploy job runs in; the OIDC role trusts only this environment. */
     readonly environment: string;
-    /** An account has at most one GitHub OIDC provider. Set its ARN to reuse an existing one instead of creating it. */
+    /** AWS allows one GitHub OIDC provider per account, so an account that has one must reuse it. */
     readonly existingOidcProviderArn?: string;
   };
 }
@@ -103,11 +93,11 @@ export const STAGES: Record<StageName, StageConfig> = {
 
 export const REPO = { owner: 'AbdulWahabTanveer', name: 'cdk-serverless-ecs' } as const;
 
-/** Node.js 24 everywhere: Lambda runtime, container base image (app/Dockerfile) and CI. Move them together. */
+// Move together with app/Dockerfile and the workflows.
 export const LAMBDA_RUNTIME = Runtime.NODEJS_24_X;
 export const NODE_TARGET = 'node24';
 
-/** CDK bootstrap qualifier. The deploy role may assume only the bootstrap roles with this qualifier. */
+/** The `cdk bootstrap` default. */
 export const CDK_QUALIFIER = 'hnb659fds';
 
 export const APP_DIR = path.join(__dirname, '..', '..', 'app');

@@ -1,7 +1,7 @@
 import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import type { ClickEvent, ClickPublisher } from './clicks.js';
 
-/** One message per click. At this service's volume batching would save little and add a buffer to lose on shutdown. */
+/** No batching: it would save cents and add a buffer to lose on shutdown. */
 export class SqsClickPublisher implements ClickPublisher {
   constructor(private readonly sqs: SQSClient, private readonly queueUrl: string) {}
 

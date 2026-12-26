@@ -8,13 +8,12 @@ export interface QueuedClick {
 }
 
 /**
- * Turns a batch of click messages into one counter update per link and day, and returns the ids of
- * the messages that must be retried. A malformed message is returned as failed too, so after the
- * queue's maxReceiveCount it lands in the DLQ where someone can look at it, instead of vanishing.
+ * One counter update per link and day, however many clicks the batch holds. Returns the ids of the
+ * messages to retry. Malformed ones count as failed, so they end up in the DLQ where I can see them.
  *
- * Delivery is at-least-once: if a counter update fails after the visitor marks were written, the
- * retry counts those clicks again but not their visitors. That is the accepted trade-off for
- * analytics counters (docs/adr/0002-single-table-design.md).
+ * The counters are approximate. If addClicks fails after the visitor marks were written, the retry
+ * finds the marks and doesn't count those visitors as unique, and the day counter can count a click
+ * twice when only the link total failed. See docs/decisions.md.
  */
 export async function recordClicks(store: LinkStore, messages: QueuedClick[], logger: Logger): Promise<string[]> {
   const failed = new Set<string>();
@@ -28,7 +27,6 @@ export async function recordClicks(store: LinkStore, messages: QueuedClick[], lo
     }
   }
 
-  // The first time a visitor is seen in this batch decides whether it is unique; later repeats are clicks only.
   const marks = new Map<string, Promise<boolean>>();
   const firstOfKey = valid.map(({ event }) => {
     const key = `${event.code}|${event.day}|${event.visitor}`;
@@ -36,7 +34,7 @@ export async function recordClicks(store: LinkStore, messages: QueuedClick[], lo
     marks.set(key, store.markVisitor(event.code, event.day, event.visitor));
     return true;
   });
-  // Settle every write before reading results, so no rejection is left unhandled while another is awaited.
+  // Settle them all first: awaiting one by one leaves the others' rejections unhandled.
   const settled = new Map<string, PromiseSettledResult<boolean>>();
   await Promise.all([...marks].map(async ([key, p]) => settled.set(key, (await Promise.allSettled([p]))[0])));
 

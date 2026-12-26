@@ -1,4 +1,4 @@
-/** An error that maps to an HTTP status and a message that is safe to show to the caller. */
+/** The message goes to the caller, so keep internals out of it. */
 export class HttpError extends Error {
   readonly status: number;
 

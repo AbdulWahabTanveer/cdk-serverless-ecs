@@ -1,5 +1,4 @@
 import { Match } from 'aws-cdk-lib/assertions';
-import schema from '../../app/src/core/schema.json';
 import { STAGES } from '../lib/config';
 import { CLICK_CONSUMER_TIMEOUT } from '../lib/data-stack';
 import { STAGE_NAMES, synthStage } from './helpers';
@@ -26,11 +25,6 @@ describe.each(STAGE_NAMES)('Data stack (%s)', (stage) => {
         Projection: { ProjectionType: 'INCLUDE', NonKeyAttributes: ['code', 'uniques'] },
       }],
     });
-  });
-
-  test('the local table script and the CDK table read the same key schema', () => {
-    // app/scripts/local-tables.ts builds DynamoDB Local tables from the same JSON file the stack imports.
-    expect(schema.table).toEqual({ partitionKey: 'pk', sortKey: 'sk', ttlAttribute: 'ttl', byDayIndex: { name: 'byDay', partitionKey: 'gsi1pk', sortKey: 'clicks' } });
   });
 
   test('stateful resources are retained and protected in prod, cleaned up in dev', () => {

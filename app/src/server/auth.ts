@@ -9,10 +9,7 @@ export interface JwtSettings {
   readonly jwksUrl: string;
 }
 
-/**
- * The same check API Gateway's JWT authorizer does: signature against the issuer's JWKS, issuer,
- * audience, expiry. Keys are fetched once and cached by jose, and refetched when an unknown kid shows up.
- */
+/** Meant to match API Gateway's JWT authorizer. jose caches the JWKS and refetches on an unknown kid. */
 export function jwtAuthorizer(settings: JwtSettings, keys: JWTVerifyGetKey = createRemoteJWKSet(new URL(settings.jwksUrl))): Authorize {
   return async (authorization) => {
     const match = /^Bearer (\S+)$/i.exec(authorization ?? '');
@@ -25,5 +22,5 @@ export function jwtAuthorizer(settings: JwtSettings, keys: JWTVerifyGetKey = cre
   };
 }
 
-/** Only for docker compose on a laptop. main.ts refuses to start this way unless AUTH_DISABLED=true is set explicitly. */
+/** docker compose only; see AUTH_DISABLED in main.ts. */
 export const allowAll: Authorize = async () => {};
