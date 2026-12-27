@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/AbdulWahabTanveer/cdk-serverless-ecs/actions/workflows/ci.yml/badge.svg)](https://github.com/AbdulWahabTanveer/cdk-serverless-ecs/actions/workflows/ci.yml)
 
-The same small service deployed two ways from one CDK app: API Gateway with Lambda, and ECS Fargate behind a load balancer. People ask "Lambda or containers?" all the time and the answers are usually vague, so I built both on identical code and wrote down where they differ and what each would cost.
+The same small service deployed two ways from one CDK app: API Gateway with Lambda, and ECS Fargate behind a load balancer. People ask "Lambda or containers?" all the time and the answers are usually vague, so I built both on identical code and wrote down where they differ and what each would cost. This is a reference implementation I built on my own, not client work.
 
 The service is a URL shortener with click counts. `POST /links` creates a link, `GET /{code}` redirects and puts a click on an SQS queue, a consumer adds up the clicks, and a scheduled job writes a top-links report every night. It's small, but it needs idempotency, an async path, a cron job and a secret, which is where the two deployments get interesting.
 
